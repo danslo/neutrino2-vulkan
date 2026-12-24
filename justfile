@@ -24,14 +24,17 @@ serve mode="packed" *args:
 chat mode="packed" *args:
     {{dev}} llama-cli -m {{models}}/neutrino-2-{{mode}}.gguf -ngl 99 -c {{ctx}} {{sampling}} {{args}}
 
-# let mini-swe-agent work on the project in dir, with a running `just serve` (-t "task", -y to run commands without asking)
+# let mini-swe-agent work on a project, with a running `just serve`: [folder] [-t "task"] [-y to run commands without asking]
 [positional-arguments]
-agent dir="." *args:
+agent *args:
     #!/usr/bin/env bash
     set -euo pipefail
     cd "{{invocation_directory()}}"
-    cd "$1"
-    shift
+    # the folder is optional, without it the agent works in the current one
+    if [[ $# -gt 0 && $1 != -* ]]; then
+        cd "$1"
+        shift
+    fi
     url=http://127.0.0.1:{{port}}
     if ! props=$(curl -sf "$url/props"); then
         echo "No server on $url, start it with: just serve" >&2
