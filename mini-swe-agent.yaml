@@ -1,0 +1,18 @@
+# Settings for `just agent`, on top of mini-swe-agent's own mini.yaml, which has the prompts.
+# The recipe adds the address of the server and the size of its context.
+model:
+  model_name: openai/neutrino-2 # "openai" is the protocol, the server ignores the name
+  cost_tracking: ignore_errors  # a local model has no price
+  model_kwargs:
+    api_key: none
+    # Both as in Fermion's own agent, Collider. The limit is for one response, thinking and command together.
+    # Thinking has its own limit, see `sampling` in the justfile.
+    max_tokens: 16384
+    temperature: 0.4
+agent:
+  cost_limit: 0 # no limit, see cost_tracking
+  context:
+    # Summarize the session when the context is half full. After that there still has to be room for a response of
+    # max_tokens, the output of its command and the summary: mini-swe-agent stops when the context overflows.
+    # This fits in the 64K of `just serve`. With a smaller CTX, lower max_tokens too.
+    threshold: 0.5

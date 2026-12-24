@@ -35,12 +35,41 @@
       } "mkdir $out && cd $out && unzip -q $src";
 
       python = torch: pkgs.python313.withPackages (p: [ p.${torch} p.numpy p.pyyaml p.tqdm p.tokenizers p.jinja2 ]);
+      # a coding agent to try the model with, see `just agent`
+      mini-swe-agent =
+        let
+          package = pkgs.python313Packages.buildPythonPackage rec {
+            pname = "mini-swe-agent";
+            version = "3.1.0";
+            pyproject = true;
+            src = pkgs.fetchPypi {
+              pname = "mini_swe_agent";
+              inherit version;
+              hash = "sha256-gZyyFBxPpItjM7qNE/2vtr2D/+KWuIkB0JXuhyE3ySQ=";
+            };
+            build-system = [ pkgs.python313Packages.setuptools ];
+            dependencies = with pkgs.python313Packages; [
+              pyyaml requests jinja2 pydantic litellm tenacity rich python-dotenv
+              typer platformdirs textual prompt-toolkit datasets openai
+            ];
+            doCheck = false; # needs network and containers
+          };
+          env = pkgs.python313.withPackages (_: [ package ]);
+        in
+        # not the packaged script: that puts its own Python first in the PATH of the commands the agent runs
+        pkgs.writeShellScriptBin "mini" ''
+          export MSWEA_CONFIGURED=true LITELLM_LOCAL_MODEL_COST_MAP=True
+          # litellm prints a message at every step for a model that it does not know
+          exec ${env}/bin/python -I -c 'import litellm; litellm.suppress_debug_info = True
+          from minisweagent.run.mini import app; app(prog_name="mini")' "$@"
+        '';
+
       shell = torch: pkgs.mkShell {
         packages = [ llama (python torch) pkgs.just ];
         PYTHONPATH = "${llama.src}/gguf-py:${fermion}";
       };
     in {
-      packages.${system} = { inherit fermion; default = llama; };
+      packages.${system} = { inherit fermion mini-swe-agent; default = llama; };
       devShells.${system} = {
         default = shell "torch";
         # PyTorch for AMD GPUs, 15 GB: runs Fermion's own model code as the reference

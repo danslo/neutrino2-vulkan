@@ -18,8 +18,18 @@ just convert     # writes a 5.2 GB GGUF
 just serve       # web UI and OpenAI-compatible API on http://127.0.0.1:8090
 ```
 
-`just` lists the other commands. Set `PORT`, `CTX` (context size) or `FERMION_MODEL_DIR` (default `~/.fermion/models`)
+`just` lists the other commands. Set `PORT`, `CTX` (context size, 64K) or `FERMION_MODEL_DIR` (default `~/.fermion/models`)
 to change the defaults.
+
+To try the model as a coding agent, keep `just serve` running and start
+[mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent) in another terminal (a 136 MB download the first time):
+
+```sh
+just agent ~/some/project                          # asks for a task, and before every command
+just agent ~/some/project -t "fix the failing test"
+```
+
+The agent runs commands as you, without a sandbox. With `-y` it no longer asks first.
 
 Without Nix, apply the [patches](#patches) to llama.cpp v1.1.1, in order, and build it with `-DGGML_VULKAN=ON`. The
 converter also needs the `fermion-research` wheel, see the top of the script.
