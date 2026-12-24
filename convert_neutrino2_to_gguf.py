@@ -5,6 +5,8 @@
                  (architecture inkling2_loop). Large: this is the correctness check.
   --mode packed  keep the trellis-coded expert bits, only realigned to 32-bit words. Small, but it needs
                  the llama.cpp patch in patches/.
+  --draft [FILE] convert the draft head for speculative decoding, neutrino-2-draft-server.weights. It takes
+                 its token tables from the main weights. Also needs the patches.
   --verify       compare this file's decoders with Fermion's own on a sample of every tensor kind.
 
 Needs the fermion-research 0.3.x wheel for this Python version, unpacked and on PYTHONPATH (the flake does
@@ -71,7 +73,51 @@ class Weights:
         return meta[4] if meta[2] == "const" else np.frombuffer(b.tobytes(), meta[3]).reshape(meta[4])
 
 
+class DraftWeights:
+    """The draft head, FERMSPC1: magic, u32 length, sha256 and zlib of a JSON manifest, then the tensors back to back."""
+
+    def __init__(self, path: Path):
+        buf = Path(path).read_bytes()
+        if buf[:8] != b"FERMSPC1":
+            raise SystemExit(f"{path}: not a Neutrino-2 server draft head (magic {buf[:8]!r})")
+        n = struct.unpack("<I", buf[8:12])[0]
+        comp = buf[44:44 + n]
+        if hashlib.sha256(comp).digest() != buf[12:44]:
+            raise SystemExit(f"{path}: manifest checksum mismatch, the file is damaged")
+        man = json.loads(zlib.decompress(comp))
+        self.config, self.entries, pos = man["config"], {}, 44 + n
+        if man["format"] != "fermion_fspec_v1" or self.config["arch"] != "eagle3_v2_nf4_g128_v2":
+            raise SystemExit(f"{path}: unsupported draft head {man['format']} {self.config['arch']}")
+        for e in man["entries"]:
+            raw = buf[pos:pos + e["size"]]
+            if hashlib.sha256(raw).hexdigest() != e["sha256"]:
+                raise SystemExit(f"{path}: checksum mismatch in {e['name']}, the file is damaged")
+            self.entries[e["name"]] = (raw, e["meta"])
+            pos += e["size"]
+        if pos != len(buf):
+            raise SystemExit(f"{path}: {len(buf) - pos} bytes left over")
+
+    def __getitem__(self, name) -> np.ndarray:
+        raw, m = self.entries[name]
+        if m["scheme"] == "fp32":
+            return np.frombuffer(raw, "<f4").reshape(m["shape"])
+        if m["scheme"] == "bf16":
+            return (np.frombuffer(raw, "<u2").astype(np.uint32) << 16).view(np.float32).reshape(m["shape"])
+        if m["scheme"] != "nf4_g128":
+            raise ValueError(f"{name}: unknown scheme {m['scheme']}")
+        # 4-bit codes, the first one in the low bits, then a f16 scale for each group of 128 columns
+        q = np.frombuffer(raw[:m["q_len"]], np.uint8)
+        sc = np.frombuffer(raw[m["q_len"]:], "<f2").astype(np.float32).reshape(m["sc_shape"])
+        x = NF4[np.stack([q & 15, q >> 4], axis=1)].reshape(m["shape"])
+        return x * np.repeat(sc, m["gsize"], axis=1)
+
+
 # ---------------------------------------------------------------- decoding
+
+# 4-bit centroids of the draft head: quantiles of the normal distribution
+NF4 = np.array([0.12839500606060028, 0.38804829120635986, 0.6567590832710266, 0.9423404932022095,
+                1.2562311887741089, 1.6180464029312134, 2.069017171859741, 2.7325894832611084], np.float32)
+NF4 = np.concatenate([-NF4[::-1], NF4])
 
 _VENDOR = None
 
@@ -433,7 +479,11 @@ def add_metadata(g, args):
     g.add_array(f"{a}.attention.head_count_kv", [8] * N_LAYER)
     g.add_array(f"{a}.attention.sliding_window_pattern", [i not in GLOBAL_LAYERS for i in range(N_LAYER)])
     g.add_bool(f"{a}.loop.varying", False)
+    add_tokenizer(g)
+    g.add_quantization_version(2)
 
+
+def add_tokenizer(g):
     d = tokenizer_dir()
     tk = json.loads((d / "tokenizer.json").read_text(encoding="utf-8"))
     tokens, types = [None] * 200058, [5] * 200058
@@ -454,7 +504,6 @@ def add_metadata(g, args):
     g.add_add_bos_token(False)
     g.add_add_eos_token(False)
     g.add_chat_template((d / "chat_template.jinja").read_text(encoding="utf-8"))
-    g.add_quantization_version(2)
 
 
 def convert(w: Weights, args):
@@ -580,6 +629,107 @@ def convert(w: Weights, args):
 # ---------------------------------------------------------------- verification
 
 
+def draft_tensors(w: Weights, d: DraftWeights) -> dict:
+    """The draft head under its GGUF names. The factors that only scale the output of a norm are merged into it."""
+    taps = np.stack([d[f"tap_norms.{i}.weight"] for i in range(4)])
+    mix = d["fuse_ch_weight"] * taps                # rows: the context of the 3 layers, then the input of the first step
+    out = {
+        "token_embd_norm.weight": w_embed_norm(w),
+        "token_embd_norm.bias": d["step_bias"],
+        "output_norm.weight": d["norm.weight"],
+        "markov_ctx_mix.weight": mix[3],
+        "markov_ctx_norm.weight": d["input_dflare_norm.weight"] * d["gate_tgt"],
+        "rec_norm.weight": d["rec_norm.weight"] * d["gate_rec"],
+    }
+    names = {
+        "attn_norm": "input_layernorm", "attn_q": "self_attn.q_proj", "attn_k": "self_attn.k_proj", "attn_v": "self_attn.v_proj",
+        "attn_output": "self_attn.o_proj", "attn_q_norm": "self_attn.q_norm", "attn_k_norm": "self_attn.k_norm",
+        "attn_k_ctx": "self_attn.k_proj_ctx", "attn_v_ctx": "self_attn.v_proj_ctx", "attn_k_ctx_norm": "self_attn.k_norm_ctx",
+        "ctx_norm": "dflare_norm", "ffn_norm": "post_attention_layernorm",
+        "ffn_gate": "mlp.gate_proj", "ffn_up": "mlp.up_proj", "ffn_down": "mlp.down_proj",
+    }
+    for i in range(3):
+        out[f"blk.{i}.ctx_mix.weight"] = mix[i]
+        for a, b in names.items():
+            out[f"blk.{i}.{a}.weight"] = d[f"layers.{i}.{b}.weight"]
+    return out
+
+
+def w_embed_norm(w: Weights) -> np.ndarray:
+    for scope, name in w.entries:
+        if scope == "side":
+            n, x = side_tensor(w, name)
+            if n == "token_embd_norm.weight":
+                return x
+    raise ValueError("no norm for the token embeddings")
+
+
+def draft_vocab(w: Weights) -> np.ndarray:
+    """The tokens the head can propose: the common ones, with 4 bits in the output table, and the special ones."""
+    buf, meta = w.raw("head", "vocab_v51")
+    start = meta[3]["vb_start"]
+    tier = unpack_bits(np.asarray(buf)[:start // 4], start, 2)
+    return np.concatenate([np.flatnonzero(tier == 0), np.arange(start, meta[3]["NV"])]).astype(np.int32)
+
+
+def convert_draft(w: Weights, args):
+    import gguf
+    Q = gguf.GGMLQuantizationType
+    d = DraftWeights(args.draft)
+    out = Path(args.out or MODELS / "neutrino-2-draft.gguf")
+    if out.exists() and not args.force:
+        raise SystemExit(f"{out} exists, pass --force to replace it")
+    tmp = out.with_name(out.name + ".part")
+    g = gguf.GGUFWriter(tmp, "dflash")
+    g.add_type("model")
+    g.add_name("Neutrino 2 Draft")
+    g.add_string("general.license", "other")
+    g.add_string("general.license.name", "Fermion Community License 1.1")
+    g.add_string("general.license.link", "https://huggingface.co/FermionResearch/Neutrino-2-Draft/blob/main/LICENSE.md")
+    g.add_string("general.description", "Converted from Fermion Research's neutrino-2-draft-server.weights. Powered by Neutrino, Fermion Research")
+    c = d.config
+    windows = c["layer_windows"]
+    for k, v in {
+        "block_count": 3, "context_length": 131072, "embedding_length": N_EMBD, "feed_forward_length": c["intermediate_size"],
+        "attention.head_count": c["num_attention_heads"], "attention.head_count_kv": c["num_key_value_heads"],
+        "attention.key_length": c["head_dim"], "attention.value_length": c["head_dim"],
+        "attention.key_length_swa": c["head_dim"], "attention.value_length_swa": c["head_dim"],
+        "attention.sliding_window": min(windows), "attention.sliding_window_global": max(windows),
+        "rope.dimension_count": c["head_dim"], "block_size": 8,
+    }.items():
+        g.add_uint32(f"dflash.{k}", v)
+    g.add_float32("dflash.attention.layer_norm_rms_epsilon", c["rms_norm_eps"])
+    g.add_float32("dflash.rope.freq_base", c["rope_theta"])
+    g.add_float32("dflash.final_logit_softcapping", c["final_logit_softcapping"])
+    g.add_array("dflash.attention.sliding_window_pattern", [x == min(windows) for x in windows])
+    # llama.cpp takes the states before a layer, Fermion counts the ones after it. 48 is the output of the last norm
+    g.add_array("dflash.target_layers", [min(i + 1, 48) for i in c["target_layer_ids"]])
+    # llama.cpp's names for: the first row of a draft batch is not a guess, a draft starts from a state of the context, and
+    # there is no estimate of how likely a draft is right (the original has one, but needs inputs that are not documented)
+    for k, v in {"attention.causal": True, "sample_from_anchor": False, "has_markov_context": True, "has_confidence_head": False}.items():
+        g.add_bool(f"dflash.{k}", v)
+    add_tokenizer(g)
+    g.add_mask_token_id(199999)     # fills the places of the tokens to propose, never read
+    g.add_quantization_version(2)
+
+    qtype, ids = Q[args.draft_type], draft_vocab(w)
+    lut = codebook(w, "vocab_lut_i8")
+    head, embd = decode_vocab(w, "head", lut)[ids], decode_vocab(w, "embed", lut)[ids]
+    g.add_tensor("d2t", ids)
+    for name, x in {"output.weight": head, "draft_embd.weight": embd, **draft_tensors(w, d)}.items():
+        x = np.ascontiguousarray(x, np.float32)
+        if x.ndim == 2 and "ctx_mix" not in name:
+            g.add_tensor(name, gguf.quants.quantize(x, qtype), raw_dtype=qtype)
+        else:
+            g.add_tensor(name, x)
+    g.write_header_to_file()
+    g.write_kv_data_to_file()
+    g.write_tensors_to_file()
+    g.close()
+    tmp.rename(out)
+    print(f"wrote {out} ({out.stat().st_size / 1e9:.2f} GB, {len(ids)} tokens)")
+
+
 def verify(w: Weights):
     import torch
     c, cpu, bad = vendor(), torch.device("cpu"), 0
@@ -655,6 +805,9 @@ def main():
     p.add_argument("--out", type=Path, help="default: neutrino-2-MODE.gguf in ~/.fermion/models")
     p.add_argument("--dense-type", default="Q8_0", help="type of the attention and vocabulary tensors")
     p.add_argument("--expert-type", default="Q5_0", help="type of the experts with --mode dense")
+    p.add_argument("--draft", type=Path, nargs="?", const=MODELS / "neutrino-2-draft-server.weights",
+                   help="convert Fermion's draft head for speculative decoding instead of the model, to neutrino-2-draft.gguf")
+    p.add_argument("--draft-type", default="Q4_0", help="type of the matrices of the draft head")
     p.add_argument("--jobs", type=int, default=max(1, min(10, (os.cpu_count() or 4) - 4)))
     p.add_argument("--force", action="store_true", help="replace an existing output file")
     p.add_argument("--verify", action="store_true", help="only check the decoders against Fermion's")
@@ -662,7 +815,10 @@ def main():
     w = Weights(args.weights)
     if args.verify:
         sys.exit(1 if verify(w) else 0)
-    convert(w, args)
+    if args.draft:
+        convert_draft(w, args)
+    else:
+        convert(w, args)
 
 
 if __name__ == "__main__":

@@ -130,3 +130,32 @@ expert), `rest` (the BF16 rows, as F32) and `nf_pos`, the row of each token in t
 - The `q8_g64` matrices are stored as Q8_0, with each scale twice. Nothing is lost.
 - The token embeddings are un-rotated and stored as Q8_0.
 - Files from before this layout, with Q8_0 attention and output tensors, still work.
+
+## The draft head
+
+`neutrino-2-draft-server.weights` has a magic of `FERMSPC1` and a manifest like that of the main weights. The matrices
+have 4-bit codes with normal-float centroids and a scale per 128 columns, without a rotation. The head is a transformer
+of 3 layers that works on four states of the model per token: the output of the loop after each pass, and the output of
+the last norm.
+
+- Context: each layer normalizes the four states, adds them up with a weight per state and channel, normalizes again, and
+  projects the sum to its keys and values. Layers 1 and 3 see the last 1024 tokens, layer 2 the last 8192.
+- Input of a step: the normalized embedding of the last token plus `step_bias`, plus a state times a gate. In the first
+  step, the state is a mix of the four states of the last context token. After that, it is the normalized output of the
+  step before.
+- The embedding and output tables are the model's own, limited to the 32,826 tokens of the 4-bit tier and the special ones.
+  They cover 97% of the tokens in a test text, the others are never guessed.
+
+The GGUF has architecture `dflash`, which llama.cpp uses for such heads, with these additions of
+`patches/draft-head.patch`:
+
+| Name | Content |
+|---|---|
+| `blk.N.ctx_mix`, `markov_ctx_mix` | weights of the four states per channel, with the scales of the first norm merged in |
+| `rec_norm` | norm of the state that a step hands to the next one, times its gate |
+| `token_embd_norm.bias` | `step_bias` |
+| `draft_embd` | embeddings of the tokens in `d2t`, so that a step does not have to wait for the CPU |
+| `dflash.attention.sliding_window_global` | the window of layer 2 |
+
+The original also estimates how likely a guess is right, from inputs that Fermion's PyTorch code does not use. That part
+is left out.

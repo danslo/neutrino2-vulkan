@@ -2,6 +2,8 @@
 
 models  := env("FERMION_MODEL_DIR", home_directory() / ".fermion/models")
 weights := models / "neutrino-2-server.weights"
+draft_weights := models / "neutrino-2-draft-server.weights"
+draft_model   := models / "neutrino-2-draft.gguf"
 port    := env("PORT", "8090")
 # Fermion defaults to 32K, but a coding agent fills that quickly. 64K takes 1.2 GB more GPU memory and is as fast.
 # The model supports up to 131072.
@@ -10,6 +12,12 @@ ctx     := env("CTX", "65536")
 # The budget ends thinking that goes in circles. It is for medium effort, the model's default. For high effort Fermion
 # uses 12288: just serve packed --reasoning-effort high --reasoning-budget 12288
 sampling := "--temp 0.6 --top-p 0.95 --reasoning-budget 4096"
+# Speculative decoding: Fermion's draft head guesses this many tokens, the model then checks them in one go. The text is
+# still the model's own. 3 was the fastest here, 4 is as fast for code, 2 is better for prose. DRAFT=0 turns it off.
+draft   := env("DRAFT", "3")
+# ngram-mod: when the text repeats something from the context, such as code, guess that it goes on the same way
+# n-ubatch: the draft head reads the prompt in smaller pieces than the model does, which saves 0.6 GB and no time
+drafting := if draft == "0" { "" } else if path_exists(draft_model) == "false" { "" } else { "-md " + draft_model + " -ngld 99 --spec-type ngram-mod,draft-dspark --spec-draft-n-max " + draft + " --spec-draft-n-ubatch 128" }
 dev     := "nix develop " + justfile_directory() + " -c"
 
 # list the recipes
@@ -18,11 +26,11 @@ default:
 
 # run the web UI and OpenAI-compatible API, with the packed or dense model (extra arguments go to llama-server)
 serve mode="packed" *args:
-    {{dev}} llama-server -m {{models}}/neutrino-2-{{mode}}.gguf -ngl 99 -c {{ctx}} {{sampling}} --host 127.0.0.1 --port {{port}} {{args}}
+    {{dev}} llama-server -m {{models}}/neutrino-2-{{mode}}.gguf -ngl 99 -c {{ctx}} {{sampling}} {{drafting}} --host 127.0.0.1 --port {{port}} {{args}}
 
 # chat in the terminal
 chat mode="packed" *args:
-    {{dev}} llama-cli -m {{models}}/neutrino-2-{{mode}}.gguf -ngl 99 -c {{ctx}} {{sampling}} {{args}}
+    {{dev}} llama-cli -m {{models}}/neutrino-2-{{mode}}.gguf -ngl 99 -c {{ctx}} {{sampling}} {{drafting}} {{args}}
 
 # let mini-swe-agent work on a project, with a running `just serve`: [folder] [-t "task"] [-y to run commands without asking]
 [positional-arguments]
@@ -50,16 +58,23 @@ agent *args:
 bench mode="packed" *args:
     {{dev}} llama-bench -m {{models}}/neutrino-2-{{mode}}.gguf -ngl 99 -p 512 -n 64 {{args}}
 
-# download Fermion's weights (4.8 GB) and check them
-download:
-    mkdir -p {{models}}
-    test -f {{weights}} || curl -L --fail -C - -o {{weights}}.part https://huggingface.co/FermionResearch/Neutrino-2/resolve/main/neutrino-2-server.weights
-    test -f {{weights}} || mv {{weights}}.part {{weights}}
-    echo "6829da9862772172c0b299a882e1529d4fbdf615f32700a428912c63bdeac7be  {{weights}}" | sha256sum -c
+# download Fermion's weights (4.8 GB) and draft head (0.1 GB) and check them
+download: (fetch "Neutrino-2" weights "6829da9862772172c0b299a882e1529d4fbdf615f32700a428912c63bdeac7be") (fetch "Neutrino-2-Draft" draft_weights "944a3108b1f71405c511f8b38433926332d243b5d76780ad9b2b55e0db810718")
 
-# convert the weights to GGUF: packed (5.2 GB, needs our patches) or dense (18.6 GB, any llama.cpp)
-convert mode="packed" *args:
+[private]
+fetch repo file sha256:
+    mkdir -p {{models}}
+    test -f {{file}} || curl -L --fail -C - -o {{file}}.part https://huggingface.co/FermionResearch/{{repo}}/resolve/main/{{file_name(file)}}
+    test -f {{file}} || mv {{file}}.part {{file}}
+    echo "{{sha256}}  {{file}}" | sha256sum -c
+
+# convert the weights to GGUF: packed (5.2 GB, needs our patches) or dense (18.6 GB, any llama.cpp), and the draft head
+convert mode="packed" *args: && convert-draft
     {{dev}} python convert_neutrino2_to_gguf.py {{weights}} --mode {{mode}} --out {{models}}/neutrino-2-{{mode}}.gguf {{args}}
+
+# convert only the draft head (0.2 GB)
+convert-draft *args:
+    test -f {{draft_model}} -a -z "{{args}}" || {{dev}} python convert_neutrino2_to_gguf.py {{weights}} --draft {{draft_weights}} --out {{draft_model}} {{args}}
 
 # check the converter's decoders against Fermion's
 verify:
