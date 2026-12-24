@@ -32,8 +32,8 @@ converter also needs the `fermion-research` wheel, see the top of the script.
 | Attention, output table | Fermion's 2 to 5 bits per weight | unpacked to 8 bits |
 | Runs on | the patched llama.cpp | any llama.cpp with `inkling2_loop` support |
 | File size | 5.2 GB | 18.6 GB |
-| Generation | 68 tok/s | 40 tok/s |
-| Prompt processing | 1610 tok/s | 1100 tok/s |
+| Generation | 71 tok/s | 40 tok/s |
+| Prompt processing | 1700 tok/s | 1100 tok/s |
 
 Measured on a Radeon 8060S (Strix Halo), with all patches. For the dense version, add `dense`: `just convert dense`,
 `just serve dense`.
@@ -52,6 +52,8 @@ The first patch makes the packed model work, the others only make it faster. Spe
 | `opt-5-decoder.patch` | leaner expert decoder that prefetches, and handles 32 tokens per decoded row | 62 | 1490 |
 | `opt-6-control-gates.patch` | merges the gates between loop passes into two shaders | 63 | 1550 |
 | `opt-7-parallel-attention.patch` | runs the attention matrices side by side; leaner block mixing and convolutions | 68 | 1610 |
+| `opt-8-cache-lines.patch` | reads the vectors of a batch a full cache line at a time | 69 | 1690 |
+| `opt-9-submissions.patch` | sends work to the GPU in chunks that grow, so that it idles less | 71 | 1700 |
 
 ## Status
 

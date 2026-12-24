@@ -19,6 +19,8 @@
           ./patches/opt-5-decoder.patch
           ./patches/opt-6-control-gates.patch
           ./patches/opt-7-parallel-attention.patch
+          ./patches/opt-8-cache-lines.patch
+          ./patches/opt-9-submissions.patch
         ];
       });
 
