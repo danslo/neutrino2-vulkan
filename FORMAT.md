@@ -102,7 +102,7 @@ The bits of a tile are Fermion's, in a layout that suits a GPU:
 
 The Vulkan shaders rotate the input and quantize it to int8 with one scale per tile (`mul_mat_id_tb_rot.comp`), then
 decode and multiply (`mul_mat_id_tb.comp`). For a batch, tokens are grouped by expert, so that a decoded row is used
-for up to 16 of them.
+for up to 32 of them.
 
 ### Attention
 

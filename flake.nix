@@ -15,6 +15,8 @@
           ./patches/opt-1-merged-ops.patch
           ./patches/opt-2-expert-shader.patch
           ./patches/opt-3-native-bits.patch
+          ./patches/opt-4-merged-bias.patch
+          ./patches/opt-5-decoder.patch
         ];
       });
 
