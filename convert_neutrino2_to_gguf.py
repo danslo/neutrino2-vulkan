@@ -149,7 +149,7 @@ def tile_words(rate: int) -> int:
     return (STEPS * rate + 31) // 32
 
 
-def pack_tiles(tiles: np.ndarray, rate: int) -> np.ndarray:
+def pack_tiles(tiles: np.ndarray, rate: int, rows: int = N_EMBD) -> np.ndarray:
     """The tiles of an expert as big-endian bit strings in native u32 words, see ggml_mul_mat_id_tb in the patch.
 
     A tile of an odd rate ends in half a word: it gets its own last 16 bits in front, which fills the word and makes
@@ -157,7 +157,7 @@ def pack_tiles(tiles: np.ndarray, rate: int) -> np.ndarray:
     if rate & 1:
         tiles = np.concatenate([tiles[:, -2:], tiles], axis=1)
     words = np.ascontiguousarray(tiles).view(">u4").astype("<u4").view(np.int32)
-    words = words.reshape(N_EMBD // 32, 32, -1, tile_words(rate)) # row block, row, tile of the row, word
+    words = words.reshape(rows // 32, 32, -1, tile_words(rate)) # row block, row, tile of the row, word
     return np.ascontiguousarray(words.transpose(0, 2, 3, 1)).ravel()
 
 
@@ -165,7 +165,14 @@ def decode_packed(w: Weights, layer: int, side: str, e: int) -> np.ndarray:
     """An expert in rotated space from the packed layout, decoded like the shader does. Only for --verify."""
     rate, tiles = expert_tiles(w, layer, side, e)
     n = tile_words(rate)
-    v = pack_tiles(tiles, rate).view(np.uint32).reshape(N_EMBD // 32, -1, n, 32).transpose(0, 3, 1, 2).reshape(-1, n).astype(np.uint64)
+    v = pack_tiles(tiles, rate).view(np.uint32).reshape(N_EMBD // 32, -1, n, 32).transpose(0, 3, 1, 2).reshape(-1, n)
+    x = decode_words(v, rate, w.arr("lut", "exp_lut_i8"))
+    return x.reshape(N_EMBD, -1) * w.arr(f"L{layer:02d}", f"{side}::alpha")[e].astype(np.float32)[:, None]
+
+
+def decode_words(v: np.ndarray, rate: int, lut: np.ndarray) -> np.ndarray:
+    """[n, tile_words(rate)] words to [n, 144, 4] weights."""
+    v = v.astype(np.uint64)
     end = (np.arange(STEPS) + 1) * rate + 16 * (rate & 1)
     k = (end - 1) // 32                 # word k - 1 wraps around for k = 0
     m = (((v[:, k - 1] << np.uint64(32)) | v[:, k]) >> (32 * (k + 1) - end).astype(np.uint64)).astype(np.uint32) & 0xFFFF
@@ -174,10 +181,9 @@ def decode_packed(w: Weights, layer: int, side: str, e: int) -> np.ndarray:
     m ^= m >> 7
     m = m * 0xDB2D & 0xFFFF
     m ^= m >> 9
-    x = w.arr("lut", "exp_lut_i8")[m & 1023].astype(np.float32)
+    x = lut[m & 1023].astype(np.float32)
     x = np.take_along_axis(x, ((np.arange(4) + (m >> 14)[..., None]) & 3).astype(np.int64), 2)
-    x = np.where(m[..., None] >> (10 + np.arange(4)) & 1, -x, x) / np.float32(CODEBOOK_SCALE)
-    return x.reshape(N_EMBD, -1) * w.arr(f"L{layer:02d}", f"{side}::alpha")[e].astype(np.float32)[:, None]
+    return np.where(m[..., None] >> (10 + np.arange(4)) & 1, -x, x) / np.float32(CODEBOOK_SCALE)
 
 
 def decode_expert(w: Weights, layer: int, side: str, e: int, book: np.ndarray, rotated=False) -> np.ndarray:
@@ -197,6 +203,81 @@ def decode_attn(w: Weights, layer: int, name: str) -> np.ndarray:
     if (scope, "eora_A") in w.entries:      # low-rank correction, outside the rotation
         x += w.arr(scope, "eora_A").astype(np.float32) @ w.arr(scope, "eora_B").astype(np.float32)
     return x
+
+
+# The normal-float centroids become int8: factors that round them best, at most 0.3% of the peak off
+NF_FACTOR = {3: 40.921, 4: 44.544, 5: 36.128}
+
+
+def nf_table() -> np.ndarray:
+    """[1347] int32: two int8 centroids for each pair of codes, for 3, 4 and 5 bits, then 1/factor of each as float32."""
+    parts = []
+    for bits, factor in NF_FACTOR.items():
+        c = np.rint(np.asarray(vendor().NF_CENTROIDS_NP[bits], np.float64) * factor).astype(np.int8).view(np.uint8).astype(np.int32)
+        parts.append((c[None, :] | c[:, None] << 8).ravel())    # the first code of a pair is in the low bits
+    return np.concatenate(parts + [(1 / np.array(list(NF_FACTOR.values()), np.float32)).view(np.int32)]).astype(np.int32)
+
+
+def pack_nf(q: np.ndarray, sc: np.ndarray, rows: int, cols: int, bits: int) -> np.ndarray:
+    """[rows/32, cols/group, 16 + group*bits] int32, see ggml_inkling2_nf in the patch: for 32 rows and a group of
+    columns the f16 scales, then the codes. 32 codes fill `bits` words, and the words of the 32 rows are interleaved."""
+    groups = sc.shape[1]
+    x = np.frombuffer(q.tobytes(), "<u4").reshape(rows // 32, 32, groups, -1).transpose(0, 2, 3, 1).reshape(rows // 32, groups, -1)
+    s = np.ascontiguousarray(sc.astype("<f2").reshape(rows // 32, 32, groups).transpose(0, 2, 1)).view("<u4")
+    return np.concatenate([s, x], axis=2).astype("<u4").view(np.int32)
+
+
+def unpack_nf(x: np.ndarray, table: np.ndarray, bits: int) -> np.ndarray:
+    """The matrix in rotated space from the layout of pack_nf, decoded like the shader does. Only for --verify."""
+    blocks, groups, n = x.shape
+    x = x.view(np.uint32)
+    sc = np.ascontiguousarray(x[:, :, :16]).view("<f2").astype(np.float32)          # block, group, row
+    w = x[:, :, 16:].reshape(blocks, groups, -1, bits, 32).astype(np.uint64)        # block, group, 32 codes, word, row
+    pos = np.arange(16) * 2 * bits
+    lo, hi = w[:, :, :, pos // 32], w[:, :, :, np.minimum(pos // 32 + 1, bits - 1)]
+    code = ((hi << np.uint64(32) | lo) >> (pos % 32).astype(np.uint64)[:, None]) & np.uint64((1 << 2 * bits) - 1)
+    pair = table[{3: 0, 4: 64, 5: 320}[bits] + code.astype(np.int64)]
+    v = np.stack([pair & 255, pair >> 8], axis=4).astype(np.uint8).view(np.int8).astype(np.float32) # ..., pair, first or second, row
+    v = v * sc[:, :, None, None, None, :] * table[1344 + bits - 3:1345 + bits - 3].view(np.float32)
+    return v.reshape(blocks, -1, 32).transpose(0, 2, 1).reshape(blocks * 32, -1)
+
+
+def attn_nf(w: Weights, layer: int, name: str) -> np.ndarray:
+    scope = f"L{layer}.{name}"
+    rows, cols = (int(x) for x in w.arr(scope, "shape"))
+    return pack_nf(w.arr(scope, "q"), w.arr(scope, "sc"), rows, cols, int(w.arr(scope, "bits")))
+
+
+def head_parts(w: Weights) -> dict:
+    """The output table as stored, see decode_vocab: its rows are sorted by tier, `pos` has the row of each token."""
+    buf, meta = w.raw("head", "vocab_v51")
+    m, buf = meta[3], np.asarray(buf)
+    cols, start, rate, n4, n3, n = m["C"], m["vb_start"], m["tail_r"], m["n_q4"], m["n_q3"], m["n_tail"]
+    tier = unpack_bits(buf[:start // 4], start, 2)
+    pos = start // 4
+
+    def take(size):
+        nonlocal pos
+        pos += size
+        return buf[pos - size:pos]
+
+    out = {}
+    for bits, rows in ((4, n4), (3, n3)):
+        group = m[f"q{bits}_g"]
+        q = take(rows * cols * bits // 8)
+        sc = np.frombuffer(take(rows * (cols // group) * 2).tobytes(), "<f2").reshape(rows, -1)
+        out[f"nf_q{bits}"] = pack_nf(q, sc, rows, cols, bits)
+    out["nf_tail"] = pack_tiles(take(n * cols // TILE * 18 * rate).reshape(-1, 18 * rate), rate, n)
+    out["nf_tail_index"] = np.array([0, rate], np.int32)
+    out["nf_tail_scale"] = np.frombuffer(take(n * 2).tobytes(), "<f2").astype(np.float32) / np.float32(CODEBOOK_SCALE)
+    out["nf_tail_codebook"] = np.ascontiguousarray(w.arr("lut", "vocab_lut_i8")).view("<i4").ravel()
+    raw = np.frombuffer(take((m["NV"] - start) * cols * 2).tobytes(), "<u2").astype(np.uint32) << 16
+    out["rest"] = raw.view(np.float32).reshape(-1, cols)
+    order = np.concatenate([np.flatnonzero(tier == t) for t in (0, 1, 2)] + [np.arange(start, m["NV"])])
+    if pos != len(buf) or len(order) != m["NV"]:
+        raise ValueError("unexpected layout of the output table")
+    out["nf_pos"] = np.argsort(order).astype(np.int32)
+    return out
 
 
 def decode_vocab(w: Weights, name: str, book: np.ndarray, limit: int | None = None) -> np.ndarray:
@@ -241,6 +322,22 @@ def decode_side(w: Weights, name: str) -> np.ndarray:
     import torch
     raw, meta = w.raw("side", name)
     return vendor()._dequant_side_entry(raw.tobytes(), meta[3], torch.device("cpu")).float().numpy()
+
+
+def side_q8(w: Weights, name: str) -> np.ndarray | None:
+    """An 8-bit matrix as Q8_0 blocks, or None if it is stored otherwise. The file has a scale per 64 values and
+    Q8_0 one per 32, so each scale is stored twice and nothing is lost."""
+    raw, meta = w.raw("side", name)
+    m = meta[3]
+    if m["mode"] != "q8_g64":
+        return None
+    rows, cols = m["shape"]
+    raw = np.asarray(raw)
+    q = raw[:rows * cols].astype(np.int16) - 127
+    if len(raw) != rows * cols + rows * cols // 64 * 2 or q.max() > 127:
+        raise ValueError(f"{name}: unexpected 8-bit layout")
+    sc = np.repeat(raw[rows * cols:].reshape(rows, cols // 64, 2), 2, axis=1)
+    return np.concatenate([sc, q.astype(np.int8).view(np.uint8).reshape(rows, cols // 32, 32)], axis=2).reshape(rows, -1)
 
 
 # ---------------------------------------------------------------- tensor names
@@ -385,7 +482,16 @@ def convert(w: Weights, args):
 
     dense_t, exp_t = Q[args.dense_type], Q[args.expert_type]
     book_v = codebook(w, "vocab_lut_i8")
+    native = args.mode == "packed"  # attention, output table and small matrices in the bits of the original
+    if native:
+        add("nf_table", (1347,), Q.I32, nf_table)
+        head = head_parts(w)
+        rot = rot_factors(0, "head", N_EMBD)
+        for name, x in (*head.items(), ("nf_rot_sign", rot[0]), ("nf_rot_q", rot[1])):
+            add(f"output.{name}", x.shape, Q.I32 if x.dtype == np.int32 else Q.F32, lambda x=x: x)
     for name, key in (("token_embd", "embed"), ("output", "head")):
+        if native and key == "head":
+            continue
         add(f"{name}.weight", (200058, N_EMBD), dense_t, lambda key=key: gguf.quants.quantize(decode_vocab(w, key, book_v), dense_t))
     for (scope, name) in w.entries:
         if scope != "side":
@@ -396,7 +502,11 @@ def convert(w: Weights, args):
                 add(f"blk.{LOOP_START + i}.loop_msg_query.weight", x[i].shape, Q.F32, lambda x=x[i]: x)
         else:
             n, x = side_tensor(w, name)
-            add(n, x.shape, Q.F32, lambda x=x: x)
+            q8 = side_q8(w, name) if native else None
+            if q8 is not None:
+                add(n, x.shape, Q.Q8_0, lambda q8=q8: q8)
+            else:
+                add(n, x.shape, Q.F32, lambda x=x: x)
     bias = w.arr("bias", "e_score_correction_bias")
     pool = mp.get_context("fork").Pool(args.jobs, _init, (w.path,)) if args.mode == "dense" else None
 
@@ -417,7 +527,19 @@ def convert(w: Weights, args):
     for i in range(N_LAYER):
         add(f"blk.{i}.exp_probs_b.bias", (N_EXPERT,), Q.F32, lambda i=i: bias[i].astype(np.float32))
         for src, dst in ATTN.items():
-            shape = tuple(w.arr(f"L{i}.{src}", "shape"))
+            shape = tuple(int(x) for x in w.arr(f"L{i}.{src}", "shape"))
+            if native:
+                x = attn_nf(w, i, src)
+                add(f"blk.{i}.{dst}.nf_data", x.shape, Q.I32, lambda i=i, src=src: attn_nf(w, i, src))
+                if dst in ("attn_q", "attn_output"):    # the others use the rotation of attn_q
+                    s, q, _ = rot_factors(i, src, shape[1])
+                    add(f"blk.{i}.{dst}.nf_rot_sign", s.shape, Q.F32, lambda s=s: s)
+                    add(f"blk.{i}.{dst}.nf_rot_q", q.shape, Q.F32, lambda q=q: q)
+                for part in "AB":
+                    if (f"L{i}.{src}", f"eora_{part}") in w.entries:
+                        x = w.arr(f"L{i}.{src}", f"eora_{part}").astype(np.float16)
+                        add(f"blk.{i}.{dst}.corr_{part.lower()}", x.shape, Q.F16, lambda x=x: x)
+                continue
             add(f"blk.{i}.{dst}.weight", shape, dense_t, lambda i=i, src=src: gguf.quants.quantize(decode_attn(w, i, src), dense_t))
         for side, name, cols in (("gu", "ffn_gate_up_exps", N_EMBD), ("dn", "ffn_down_exps", N_FF)):
             if args.mode == "dense":
@@ -492,7 +614,33 @@ def verify(w: Weights):
             scope = f"L{layer}.{name}"
             raw = {n: w.arr(sc, n) for sc, n in w.entries if sc == scope}
             check(f"{scope}", decode_attn(w, layer, name), c._dequant_attn_linear(raw, layer, name, cpu, torch.float32).numpy(), 1e-5)
+    table = nf_table()
+    for layer in (0, 5, 6, 17):
+        for name in ATTN:
+            scope = f"L{layer}.{name}"
+            bits = int(w.arr(scope, "bits"))
+            x = unrotate(unpack_nf(attn_nf(w, layer, name), table, bits), layer, name)
+            if (scope, "eora_A") in w.entries:
+                x += w.arr(scope, "eora_A").astype(np.float32) @ w.arr(scope, "eora_B").astype(np.float32)
+            check(f"{scope}, packed layout", x, decode_attn(w, layer, name), 5e-3)
+    for scope, name in w.entries:
+        q8 = side_q8(w, name) if scope == "side" else None
+        if q8 is not None and ("layers.9." in name or "layers.0." in name):
+            b = q8.reshape(len(q8), -1, 34)
+            x = (np.ascontiguousarray(b[:, :, :2]).view("<f2") * b[:, :, 2:].view(np.int8).astype(np.float32)).reshape(len(q8), -1)
+            check(f"{name}, Q8_0", x, decode_side(w, name), 4e-3)   # the reference is rounded to BF16
     vb = torch.tensor(codebook(w, "vocab_lut_i8"))
+    head, ref = head_parts(w), decode_vocab(w, "head", vb.numpy())
+    n4, n3, n = 32 * len(head["nf_q4"]), 32 * len(head["nf_q3"]), len(head["nf_tail_scale"])
+    order = np.argsort(head["nf_pos"])
+    for bits, a, b in ((4, 0, n4), (3, n4, n4 + n3)):
+        x = unrotate(unpack_nf(head[f"nf_q{bits}"][:128], table, bits), 0, "head")
+        check(f"head, {bits}-bit rows, packed layout", x, ref[order[a:b][:len(x)]], 5e-3)
+    rate = int(head["nf_tail_index"][1])
+    x = head["nf_tail"][:128 * 4 * tile_words(rate) * 32].view(np.uint32).reshape(128, 4, -1, 32).transpose(0, 3, 1, 2)
+    x = decode_words(x.reshape(-1, tile_words(rate)), rate, w.arr("lut", "vocab_lut_i8")).reshape(4096, -1) * head["nf_tail_scale"][:4096, None]
+    check("head, trellis rows, packed layout", unrotate(x * np.float32(CODEBOOK_SCALE), 0, "head"), ref[order[n4 + n3:][:4096]], 1e-5)
+    check("head, last rows, packed layout", head["rest"], ref[order[n4 + n3 + n:]], 0)
     for name in ("embed", "head"):
         buf, meta = w.raw(name, "vocab_v51")
         check(f"{name}, all rows", decode_vocab(w, name, vb.numpy()), c._dequant_vocab_packed(buf.tobytes(), meta[3], name, vb, cpu, torch.float32).numpy(), 1e-5)

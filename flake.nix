@@ -14,6 +14,7 @@
           ./patches/llama.cpp-neutrino2.patch
           ./patches/opt-1-merged-ops.patch
           ./patches/opt-2-expert-shader.patch
+          ./patches/opt-3-native-bits.patch
         ];
       });
 

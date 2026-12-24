@@ -91,8 +91,7 @@ them, `ggml_mul_mat_id_tb`, for the CPU and Vulkan.
 | `tb_scale` | F32 [128, 2304] | `alpha` / 36 |
 | `tb_rot_sign`, `tb_rot_q` | F32 | s and Q |
 
-plus one `trellis_codebook`, I32 [1024]: `exp_lut_i8` with the 4 values of an entry in one word. Attention and
-vocabulary tensors are un-rotated and stored as Q8_0.
+plus one `trellis_codebook`, I32 [1024]: `exp_lut_i8` with the 4 values of an entry in one word.
 
 The bits of a tile are Fermion's, in a layout that suits a GPU:
 
@@ -104,3 +103,30 @@ The bits of a tile are Fermion's, in a layout that suits a GPU:
 The Vulkan shaders rotate the input and quantize it to int8 with one scale per tile (`mul_mat_id_tb_rot.comp`), then
 decode and multiply (`mul_mat_id_tb.comp`). For a batch, tokens are grouped by expert, so that a decoded row is used
 for up to 16 of them.
+
+### Attention
+
+`patches/opt-3-native-bits.patch` reads the attention matrices in their own 4 or 5 bits. `blk.N.attn_*.weight` becomes:
+
+| Tensor | Type | Content |
+|---|---|---|
+| `blk.N.attn_*.nf_data` | I32 [rows/32, cols/group, 16 + group * bits] | scales and codes |
+| `blk.N.attn_{q,output}.nf_rot_sign`, `nf_rot_q` | F32 | s and Q; q, k, v, gate and relative position share those of `attn_q` |
+| `blk.N.attn_{q,output}.corr_{a,b}` | F16 | A and B of the low-rank correction |
+| `nf_table` | I32 [1347] | the centroids of each pair of codes as int8, and a factor per code size |
+
+For 32 rows and a group of columns, `nf_data` has the 32 f16 scales and then the codes, which are Fermion's bits: 32
+codes of a row fill 3, 4 or 5 words, and the words of the 32 rows are interleaved. Only the centroids are rounded, by at
+most 0.4% of the largest one. `ggml_inkling2_rot` rotates and quantizes the vectors, with one scale per 128 values, and
+`ggml_inkling2_nf` multiplies.
+
+### Output table
+
+`output.weight` becomes `output.nf_q4` and `nf_q3` (like `nf_data`), `nf_tail*` (the trellis-coded rows, like one
+expert), `rest` (the BF16 rows, as F32) and `nf_pos`, the row of each token in these four parts together.
+
+### Other tensors
+
+- The `q8_g64` matrices are stored as Q8_0, with each scale twice. Nothing is lost.
+- The token embeddings are un-rotated and stored as Q8_0.
+- Files from before this layout, with Q8_0 attention and output tensors, still work.
