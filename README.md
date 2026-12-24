@@ -1,0 +1,53 @@
+# neutrino2-vulkan
+
+Run [Neutrino-2](https://www.fermionresearch.com/research/neutrino-2/) on an AMD GPU. Fermion's own engine supports
+only Apple silicon and NVIDIA. This repository has a patch that teaches llama.cpp to read the compressed weights, with
+Vulkan shaders, and a script that converts the weights to GGUF.
+
+This is an unofficial port, not affiliated with Fermion Research.
+
+## Get started
+
+You need Linux on x86_64, [Nix](https://nixos.org/download/) with flakes enabled, a Vulkan driver, and 11 GB of disk
+space for the models.
+
+```sh
+nix develop      # the first time, this compiles llama.cpp and runs its tests
+just download    # Fermion's weights, 4.8 GB
+just convert     # writes a 6 GB GGUF
+just serve       # web UI and OpenAI-compatible API on http://127.0.0.1:8090
+```
+
+`just` lists the other commands. Set `PORT`, `CTX` (context size) or `FERMION_MODEL_DIR` (default `~/.fermion/models`)
+to change the defaults.
+
+Without Nix, apply `patches/llama.cpp-neutrino2.patch` to llama.cpp v1.1.1 and build it with `-DGGML_VULKAN=ON`. The
+converter also needs the `fermion-research` wheel, see the top of the script.
+
+## Two versions of the model
+
+| | packed (default) | dense |
+|---|---|---|
+| Experts | Fermion's 1.34 bits per weight, unchanged | unpacked to 5 bits |
+| Runs on | the patched llama.cpp | any llama.cpp with `inkling2_loop` support |
+| File size | 6.0 GB | 18.6 GB |
+| Generation | 38 tok/s | 36 tok/s |
+| Prompt processing | 710 tok/s | 750 tok/s |
+
+Measured on a Radeon 8060S (Strix Halo). For the dense version, add `dense`: `just convert dense`, `just serve dense`.
+
+## Status
+
+- Tested on one machine, the one above. Other GPUs need Vulkan with integer dot product support and are untested.
+- On a 126-token prompt, the packed model picks the same top token as Fermion's PyTorch code at 119 of 124 positions.
+  Fermion's code on CPU and on GPU also agree at 119.
+- The CPU version is correct but slow, about 0.6 tok/s.
+
+[FORMAT.md](FORMAT.md) describes the weight format and the GGUF layout.
+
+## Licence
+
+The code is under the [MIT licence](LICENSE), like llama.cpp.
+
+This repository contains no weights. They fall under the Fermion Community License 1.1, and so do the converted files.
+Read it before commercial use or before sharing a converted file.
