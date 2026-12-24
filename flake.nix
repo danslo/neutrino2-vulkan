@@ -8,9 +8,13 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
-      # the patch adds Neutrino-2's trellis-coded experts, see FORMAT.md
+      # the first patch adds Neutrino-2's trellis-coded experts, see FORMAT.md, the others only make it faster
       llama = pkgs.llama-cpp-vulkan.overrideAttrs (old: {
-        patches = (old.patches or [ ]) ++ [ ./patches/llama.cpp-neutrino2.patch ];
+        patches = (old.patches or [ ]) ++ [
+          ./patches/llama.cpp-neutrino2.patch
+          ./patches/opt-1-merged-ops.patch
+          ./patches/opt-2-expert-shader.patch
+        ];
       });
 
       # Fermion's package supplies the tokenizer and format constants, and is the reference to test against.

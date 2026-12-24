@@ -1,7 +1,7 @@
 # neutrino2-vulkan
 
 Run [Neutrino-2](https://www.fermionresearch.com/research/neutrino-2/) on an AMD GPU. Fermion's own engine supports
-only Apple silicon and NVIDIA. This repository has a patch that teaches llama.cpp to read the compressed weights, with
+only Apple silicon and NVIDIA. This repository has patches that teach llama.cpp to read the compressed weights, with
 Vulkan shaders, and a script that converts the weights to GGUF.
 
 This is an unofficial port, not affiliated with Fermion Research.
@@ -21,7 +21,7 @@ just serve       # web UI and OpenAI-compatible API on http://127.0.0.1:8090
 `just` lists the other commands. Set `PORT`, `CTX` (context size) or `FERMION_MODEL_DIR` (default `~/.fermion/models`)
 to change the defaults.
 
-Without Nix, apply `patches/llama.cpp-neutrino2.patch` to llama.cpp v1.1.1 and build it with `-DGGML_VULKAN=ON`. The
+Without Nix, apply the [patches](#patches) to llama.cpp v1.1.1, in order, and build it with `-DGGML_VULKAN=ON`. The
 converter also needs the `fermion-research` wheel, see the top of the script.
 
 ## Two versions of the model
@@ -31,15 +31,26 @@ converter also needs the `fermion-research` wheel, see the top of the script.
 | Experts | Fermion's 1.34 bits per weight, unchanged | unpacked to 5 bits |
 | Runs on | the patched llama.cpp | any llama.cpp with `inkling2_loop` support |
 | File size | 6.0 GB | 18.6 GB |
-| Generation | 38 tok/s | 36 tok/s |
-| Prompt processing | 710 tok/s | 750 tok/s |
+| Generation | 45 tok/s | 39 tok/s |
+| Prompt processing | 1150 tok/s | 1100 tok/s |
 
-Measured on a Radeon 8060S (Strix Halo). For the dense version, add `dense`: `just convert dense`, `just serve dense`.
+Measured on a Radeon 8060S (Strix Halo), with all patches. For the dense version, add `dense`: `just convert dense`,
+`just serve dense`.
+
+## Patches
+
+The first patch makes the packed model work, the others only make it faster. Speeds are for the packed model, in tok/s.
+
+| Patch in `patches/` | What it does | Generation | Prompt |
+|---|---|---|---|
+| `llama.cpp-neutrino2.patch` | reads and multiplies the compressed experts | 38 | 710 |
+| `opt-1-merged-ops.patch` | merges chains of small operations into one shader each | 42 | 1030 |
+| `opt-2-expert-shader.patch` | cheaper decoding of the experts, two threads per row for a single token | 45 | 1150 |
 
 ## Status
 
 - Tested on one machine, the one above. Other GPUs need Vulkan with integer dot product support and are untested.
-- On a 126-token prompt, the packed model picks the same top token as Fermion's PyTorch code at 119 of 124 positions.
+- On a 126-token prompt, the packed model picks the same top token as Fermion's PyTorch code at 121 of 124 positions.
   Fermion's code on CPU and on GPU also agree at 119.
 - The CPU version is correct but slow, about 0.6 tok/s.
 
