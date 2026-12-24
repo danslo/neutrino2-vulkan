@@ -32,8 +32,8 @@ converter also needs the `fermion-research` wheel, see the top of the script.
 | Attention, output table | Fermion's 2 to 5 bits per weight | unpacked to 8 bits |
 | Runs on | the patched llama.cpp | any llama.cpp with `inkling2_loop` support |
 | File size | 5.2 GB | 18.6 GB |
-| Generation | 62 tok/s | 40 tok/s |
-| Prompt processing | 1490 tok/s | 1160 tok/s |
+| Generation | 68 tok/s | 40 tok/s |
+| Prompt processing | 1610 tok/s | 1100 tok/s |
 
 Measured on a Radeon 8060S (Strix Halo), with all patches. For the dense version, add `dense`: `just convert dense`,
 `just serve dense`.
@@ -50,11 +50,13 @@ The first patch makes the packed model work, the others only make it faster. Spe
 | `opt-3-native-bits.patch` | reads attention and the output table in their original 2 to 5 bits; needs a new `just convert` | 53 | 1170 |
 | `opt-4-merged-bias.patch` | merges the position bias and the clipping of queries and keys | 54 | 1250 |
 | `opt-5-decoder.patch` | leaner expert decoder that prefetches, and handles 32 tokens per decoded row | 62 | 1490 |
+| `opt-6-control-gates.patch` | merges the gates between loop passes into two shaders | 63 | 1550 |
+| `opt-7-parallel-attention.patch` | runs the attention matrices side by side; leaner block mixing and convolutions | 68 | 1610 |
 
 ## Status
 
 - Tested on one machine, the one above. Other GPUs need Vulkan with integer dot product support and are untested.
-- On a 126-token prompt, the packed model picks the same top token as Fermion's PyTorch code at 118 of 124 positions.
+- On a 126-token prompt, the packed model picks the same top token as Fermion's PyTorch code at 119 of 124 positions.
   Fermion's code on CPU and on GPU also agree at 119.
 - Over 6,600 tokens of text, the perplexity of packed and dense is the same within 0.2%.
 - The CPU version is correct but slow, about 0.6 tok/s.

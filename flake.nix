@@ -17,6 +17,8 @@
           ./patches/opt-3-native-bits.patch
           ./patches/opt-4-merged-bias.patch
           ./patches/opt-5-decoder.patch
+          ./patches/opt-6-control-gates.patch
+          ./patches/opt-7-parallel-attention.patch
         ];
       });
 
