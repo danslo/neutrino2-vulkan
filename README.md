@@ -94,9 +94,8 @@ Windows without Nix.
 
 ## Status
 
-- Tested on the machine above. An earlier version also ran on a Radeon RX 7900 XT with Windows, see
-  [issue #4](https://github.com/danslo/neutrino2-vulkan/issues/4). Other GPUs need Vulkan with integer dot product support and
-  16-bit and 64-bit integers in shaders, and are untested.
+- Tested on a Radeon 8060S (Linux, Mesa) and a Radeon RX 7900 XT (Windows, AMD's driver). Other GPUs need Vulkan with
+  integer dot product support and 16-bit and 64-bit integers in shaders, and are untested.
 - On a 126-token prompt, the packed model picks the same top token as Fermion's PyTorch code at 119 of 124 positions.
   Fermion's code on CPU and on GPU also agree at 119.
 - Over 6,600 tokens of text, the perplexity of packed and dense is the same within 0.2%.
