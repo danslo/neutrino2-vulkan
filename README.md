@@ -9,7 +9,7 @@ This is an unofficial port, not affiliated with Fermion Research.
 ## Get started
 
 You need Linux on x86_64, [Nix](https://nixos.org/download/) with flakes enabled, a Vulkan driver, and 11 GB of disk
-space for the models. With the default settings, the model takes about 9 GB of GPU memory.
+space for the models. With the default settings, the model takes about 10 GB of GPU memory.
 
 ```sh
 nix develop      # the first time, this compiles llama.cpp and runs its tests
@@ -56,15 +56,14 @@ would have written itself. `just serve` and `just chat` use it if it is there (`
 
 | Generation in tok/s, packed model | without | with |
 |---|---|---|
-| Chat settings (temperature 0.6) | 71 | 93 |
-| Agent settings (temperature 0.4) | 71 | 102 |
-| After a prompt of 33,000 tokens | 50 | 91 |
+| Chat settings (temperature 0.6) | 73 | 100 |
+| Agent settings (temperature 0.4) | 73 | 108 |
+| After a prompt of 33,000 tokens | 52 | 93 |
 
-The first two rows are averages over prose, reasoning, writing code, editing code and code review. Prose gains least
-(68 to 74), repeating code from the prompt most. The table is from before `opt-11` and `opt-12`, which make generation
-without the draft head another 7% faster. Several requests at once gain nothing. The draft head takes 0.5 GB of GPU
-memory and makes reading a prompt about 10% slower. `DRAFT=0 just serve` turns it off, other numbers set how many tokens
-it guesses.
+Measured with `llama-server`, which is a little slower than `just bench`. The first two rows are averages over prose,
+reasoning, writing code, editing code and code review. Prose gains least (72 to 78), repeating code from the prompt most.
+Several requests at once gain nothing. The draft head takes 1.1 GB of GPU memory and makes reading a prompt about 5%
+slower. `DRAFT=0 just serve` turns it off, other numbers set how many tokens it guesses.
 
 ## Patches
 
