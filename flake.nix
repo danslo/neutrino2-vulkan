@@ -8,8 +8,8 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
-      # the first patch adds Neutrino-2's trellis-coded experts, see FORMAT.md, the opt ones make it faster, the last one
-      # adds Fermion's draft head
+      # the first patch adds Neutrino-2's trellis-coded experts, see FORMAT.md, the opt ones make it faster, the last two
+      # add support for GPUs without fast integer dot products, and Fermion's draft head
       llama = pkgs.llama-cpp-vulkan.overrideAttrs (old: {
         patches = (old.patches or [ ]) ++ [
           ./patches/llama.cpp-neutrino2.patch
@@ -25,6 +25,7 @@
           ./patches/opt-10-small-batches.patch
           ./patches/opt-11-split-tiles.patch
           ./patches/opt-12-fewer-waits.patch
+          ./patches/emulated-dot-product.patch
           ./patches/draft-head.patch
         ];
       });

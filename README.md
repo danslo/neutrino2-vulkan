@@ -68,8 +68,8 @@ how many tokens it guesses.
 
 ## Patches
 
-The first patch makes the packed model work, the others only make it faster. Speeds are for the packed model, in tok/s,
-without the draft head.
+The first patch makes the packed model work, and `emulated-dot-product.patch` makes it work on more GPUs. The `opt` patches
+only make it faster. Speeds are for the packed model, in tok/s, without the draft head.
 
 | Patch in `patches/` | What it does | Generation | Prompt |
 |---|---|---|---|
@@ -86,16 +86,19 @@ without the draft head.
 | `opt-10-small-batches.patch` | shaders for 2 to 8 tokens at a time, to check guesses 16% faster | 71 | 1700 |
 | `opt-11-split-tiles.patch` | two threads share a tile of the experts, 16-bit arithmetic in the decoder; settings for AMD's Windows driver | 75 | 1730 |
 | `opt-12-fewer-waits.patch` | fewer dependencies between operations, so that more of them run side by side | 77 | 1770 |
+| `emulated-dot-product.patch` | for GPUs without fast integer dot products, such as Vega: runs the experts and attention there, not on the CPU | 77 | 1770 |
 | `draft-head.patch` | adds the draft head, see [above](#speculative-decoding) | 77 | 1770 |
 
 `opt-11` and `opt-12` are based on patches by [Mahmoud (@mziada)](https://github.com/mziada), who wrote them for a Radeon RX 7900 XT
 on Windows. [Issue #4](https://github.com/danslo/neutrino2-vulkan/issues/4) has the measurements there, and how to build on
-Windows without Nix.
+Windows without Nix. `emulated-dot-product.patch` is based on a workaround by [@UffDimon](https://github.com/UffDimon) in
+[issue #3](https://github.com/danslo/neutrino2-vulkan/issues/3).
 
 ## Status
 
-- Tested on a Radeon 8060S (Linux, Mesa) and a Radeon RX 7900 XT (Windows, AMD's driver). Other GPUs need Vulkan with
-  integer dot product support and 16-bit and 64-bit integers in shaders, and are untested.
+- Tested on a Radeon 8060S, a Radeon AI Pro R9700, a Radeon 780M and a Radeon Vega 7 (Linux, Mesa), and a Radeon RX 7900 XT
+  (Windows, AMD's driver). Other GPUs need Vulkan with integer dot product support and 16-bit and 64-bit integers in shaders,
+  and are untested.
 - On a 126-token prompt, the packed model picks the same top token as Fermion's PyTorch code at 119 of 124 positions.
   Fermion's code on CPU and on GPU also agree at 119.
 - Over 6,600 tokens of text, the perplexity of packed and dense is the same within 0.2%.
