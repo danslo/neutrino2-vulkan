@@ -9,7 +9,7 @@ This is an unofficial port, not affiliated with Fermion Research.
 ## Get started
 
 You need Linux on x86_64, [Nix](https://nixos.org/download/) with flakes enabled, a Vulkan driver, and 11 GB of disk
-space for the models. With the default settings, the model takes about 9 GB of GPU memory.
+space for the models. With the default settings, the model takes about 10 GB of GPU memory.
 
 ```sh
 nix develop      # the first time, this compiles llama.cpp and runs its tests
@@ -42,8 +42,8 @@ converter also needs the `fermion-research` wheel, see the top of the script.
 | Attention, output table | Fermion's 2 to 5 bits per weight | unpacked to 8 bits |
 | Runs on | the patched llama.cpp | any llama.cpp with `inkling2_loop` support |
 | File size | 5.2 GB | 18.6 GB |
-| Generation | 71 tok/s | 40 tok/s |
-| Prompt processing | 1700 tok/s | 1100 tok/s |
+| Generation | 77 tok/s | 42 tok/s |
+| Prompt processing | 1770 tok/s | 1100 tok/s |
 
 Measured on a Radeon 8060S (Strix Halo), with all patches and without speculative decoding. For the dense version, add
 `dense`: `just convert dense`, `just serve dense`.
@@ -56,14 +56,15 @@ would have written itself. `just serve` and `just chat` use it if it is there (`
 
 | Generation in tok/s, packed model | without | with |
 |---|---|---|
-| Chat settings (temperature 0.6) | 71 | 93 |
-| Agent settings (temperature 0.4) | 71 | 102 |
-| After a prompt of 33,000 tokens | 50 | 91 |
+| Chat settings (temperature 0.6) | 74 | 95 |
+| Agent settings (temperature 0.4) | 74 | 98 |
+| After a prompt of 33,000 tokens | 51 | 90 |
 
-The first two rows are averages over prose, reasoning, writing code, editing code and code review. Prose gains least
-(68 to 74), repeating code from the prompt most. Several requests at once gain nothing. The draft head takes 0.5 GB of GPU
-memory and makes reading a prompt about 10% slower. `DRAFT=0 just serve` turns it off, other numbers set how many tokens
-it guesses.
+Measured with `just bench-draft --seeds 8 --long`, which uses the settings of `just serve`. The first two rows are averages
+over prose, reasoning, writing code, editing code and code review. Prose gains least (73 to 75). Editing code varies most:
+answers that repeat code from the prompt can be several times faster. Several requests at once gain nothing. The draft head
+takes 1.1 GB of GPU memory and makes reading a prompt about 5% slower. `DRAFT=0 just serve` turns it off, other numbers set
+how many tokens it guesses.
 
 ## Patches
 
@@ -83,11 +84,18 @@ without the draft head.
 | `opt-8-cache-lines.patch` | reads the vectors of a batch a full cache line at a time | 69 | 1690 |
 | `opt-9-submissions.patch` | sends work to the GPU in chunks that grow, so that it idles less | 71 | 1700 |
 | `opt-10-small-batches.patch` | shaders for 2 to 8 tokens at a time, to check guesses 16% faster | 71 | 1700 |
-| `draft-head.patch` | adds the draft head, see [above](#speculative-decoding) | 71 | 1700 |
+| `opt-11-split-tiles.patch` | two threads share a tile of the experts, 16-bit arithmetic in the decoder; settings for AMD's Windows driver | 75 | 1730 |
+| `opt-12-fewer-waits.patch` | fewer dependencies between operations, so that more of them run side by side | 77 | 1770 |
+| `draft-head.patch` | adds the draft head, see [above](#speculative-decoding) | 77 | 1770 |
+
+`opt-11` and `opt-12` are based on patches by [Mahmoud (@mziada)](https://github.com/mziada), who wrote them for a Radeon RX 7900 XT
+on Windows. [Issue #4](https://github.com/danslo/neutrino2-vulkan/issues/4) has the measurements there, and how to build on
+Windows without Nix.
 
 ## Status
 
-- Tested on one machine, the one above. Other GPUs need Vulkan with integer dot product support and are untested.
+- Tested on a Radeon 8060S (Linux, Mesa) and a Radeon RX 7900 XT (Windows, AMD's driver). Other GPUs need Vulkan with
+  integer dot product support and 16-bit and 64-bit integers in shaders, and are untested.
 - On a 126-token prompt, the packed model picks the same top token as Fermion's PyTorch code at 119 of 124 positions.
   Fermion's code on CPU and on GPU also agree at 119.
 - Over 6,600 tokens of text, the perplexity of packed and dense is the same within 0.2%.

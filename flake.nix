@@ -23,6 +23,8 @@
           ./patches/opt-8-cache-lines.patch
           ./patches/opt-9-submissions.patch
           ./patches/opt-10-small-batches.patch
+          ./patches/opt-11-split-tiles.patch
+          ./patches/opt-12-fewer-waits.patch
           ./patches/draft-head.patch
         ];
       });
