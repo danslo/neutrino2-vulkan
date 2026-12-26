@@ -1,4 +1,5 @@
 # Neutrino-2 on AMD GPUs. Run `just` to list the recipes.
+set dotenv-load
 
 models  := env("FERMION_MODEL_DIR", home_directory() / ".fermion/models")
 weights := models / "neutrino-2-server.weights"
