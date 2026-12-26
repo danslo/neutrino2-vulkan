@@ -56,14 +56,15 @@ would have written itself. `just serve` and `just chat` use it if it is there (`
 
 | Generation in tok/s, packed model | without | with |
 |---|---|---|
-| Chat settings (temperature 0.6) | 73 | 100 |
-| Agent settings (temperature 0.4) | 73 | 108 |
-| After a prompt of 33,000 tokens | 52 | 93 |
+| Chat settings (temperature 0.6) | 74 | 95 |
+| Agent settings (temperature 0.4) | 74 | 98 |
+| After a prompt of 33,000 tokens | 51 | 90 |
 
-Measured with `llama-server`, which is a little slower than `just bench`. The first two rows are averages over prose,
-reasoning, writing code, editing code and code review. Prose gains least (72 to 78), repeating code from the prompt most.
-Several requests at once gain nothing. The draft head takes 1.1 GB of GPU memory and makes reading a prompt about 5%
-slower. `DRAFT=0 just serve` turns it off, other numbers set how many tokens it guesses.
+Measured with `just bench-draft --seeds 8 --long`, which uses the settings of `just serve`. The first two rows are averages
+over prose, reasoning, writing code, editing code and code review. Prose gains least (73 to 75). Editing code varies most:
+answers that repeat code from the prompt can be several times faster. Several requests at once gain nothing. The draft head
+takes 1.1 GB of GPU memory and makes reading a prompt about 5% slower. `DRAFT=0 just serve` turns it off, other numbers set
+how many tokens it guesses.
 
 ## Patches
 

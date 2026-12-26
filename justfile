@@ -59,6 +59,10 @@ agent *args:
 bench mode="packed" *args:
     {{dev}} llama-bench -m {{models}}/neutrino-2-{{mode}}.gguf -ngl 99 -p 512 -n 64 {{args}}
 
+# measure what the draft head gains, in 2 minutes: [--seeds 8 for a steadier average] [--long to add a long prompt]
+bench-draft *args:
+    {{dev}} python bench_draft.py --drafting "{{drafting}}" {{args}} -- -m {{models}}/neutrino-2-packed.gguf -ngl 99 -c {{ctx}} {{sampling}}
+
 # download Fermion's weights (4.8 GB) and draft head (0.1 GB) and check them
 download: (fetch "Neutrino-2" weights "6829da9862772172c0b299a882e1529d4fbdf615f32700a428912c63bdeac7be") (fetch "Neutrino-2-Draft" draft_weights "944a3108b1f71405c511f8b38433926332d243b5d76780ad9b2b55e0db810718")
 
