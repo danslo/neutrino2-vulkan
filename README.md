@@ -84,15 +84,10 @@ only make it faster. Speeds are for the packed model, in tok/s, without the draf
 | `opt-8-cache-lines.patch` | reads the vectors of a batch a full cache line at a time | 69 | 1690 |
 | `opt-9-submissions.patch` | sends work to the GPU in chunks that grow, so that it idles less | 71 | 1700 |
 | `opt-10-small-batches.patch` | shaders for 2 to 8 tokens at a time, to check guesses 16% faster | 71 | 1700 |
-| `opt-11-split-tiles.patch` | two threads share a tile of the experts, 16-bit arithmetic in the decoder; settings for AMD's Windows driver | 75 | 1730 |
-| `opt-12-fewer-waits.patch` | fewer dependencies between operations, so that more of them run side by side | 77 | 1770 |
-| `emulated-dot-product.patch` | for GPUs without fast integer dot products, such as Vega: runs the experts and attention there, not on the CPU | 77 | 1770 |
+| `opt-11-split-tiles.patch` | two threads share a tile of the experts, 16-bit arithmetic in the decoder; settings for AMD's Windows driver (credit [mziada](https://github.com/danslo/neutrino2-vulkan/issues/4)) | 75 | 1730 |
+| `opt-12-fewer-waits.patch` | fewer dependencies between operations, so that more of them run side by side (credit [mziada](https://github.com/danslo/neutrino2-vulkan/issues/4)) | 77 | 1770 |
+| `emulated-dot-product.patch` | for GPUs without fast integer dot products, such as Vega: runs the experts and attention there, not on the CPU (credit [UffDimon](https://github.com/danslo/neutrino2-vulkan/issues/3)) | 77 | 1770 |
 | `draft-head.patch` | adds the draft head, see [above](#speculative-decoding) | 77 | 1770 |
-
-`opt-11` and `opt-12` are based on patches by [Mahmoud (@mziada)](https://github.com/mziada), who wrote them for a Radeon RX 7900 XT
-on Windows. [Issue #4](https://github.com/danslo/neutrino2-vulkan/issues/4) has the measurements there, and how to build on
-Windows without Nix. `emulated-dot-product.patch` is based on a workaround by [@UffDimon](https://github.com/UffDimon) in
-[issue #3](https://github.com/danslo/neutrino2-vulkan/issues/3).
 
 ## Status
 
